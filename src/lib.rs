@@ -10,6 +10,59 @@
 
 use std::collections::HashMap;
 
+/// Longest pattern, and largest total of one batch of variants.
+pub const MAX_LEN: usize = 1 << 24;
+
+/// Why a request was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MuseError {
+    /// A length, count or number of generations over the limit.
+    TooLarge,
+    /// A rate or weight that is not finite, or is out of range.
+    InvalidNumber,
+    /// The pattern is empty, so it has no score.
+    Empty,
+}
+
+impl std::fmt::Display for MuseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::TooLarge => "request is too large",
+            Self::InvalidNumber => "number is not finite or out of range",
+            Self::Empty => "the pattern is empty",
+        })
+    }
+}
+
+impl std::error::Error for MuseError {}
+
+fn check_len(length: usize) -> Result<(), MuseError> {
+    if length > MAX_LEN {
+        Err(MuseError::TooLarge)
+    } else {
+        Ok(())
+    }
+}
+
+/// SplitMix64 output number `index` of the stream `seed`.
+fn mix(seed: u64, stream: u64, index: usize) -> u64 {
+    let mut z = seed
+        .wrapping_add(stream.wrapping_mul(0xD1B5_4A32_D192_ED03))
+        .wrapping_add((index as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// A number in [0, 1).
+fn unit(seed: u64, stream: u64, index: usize) -> f64 {
+    (mix(seed, stream, index) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+fn trit(seed: u64, stream: u64, index: usize) -> Ternary {
+    Ternary::from_i8((mix(seed, stream, index) % 3) as i8 - 1)
+}
+
 // ── Ternary Value ──────────────────────────────────────────────────────────
 
 /// A balanced ternary digit: Negative (-1), Zero (0), or Positive (+1).
@@ -142,15 +195,23 @@ impl AestheticScorer {
     }
 
     /// Score a pattern from 0.0 to 1.0.
-    pub fn score(&self, pattern: &Pattern) -> f64 {
-        let total_weight = self.symmetry_weight + self.complexity_weight + self.balance_weight;
-        if total_weight == 0.0 {
-            return 0.0;
+    pub fn score(&self, pattern: &Pattern) -> Result<f64, MuseError> {
+        let weights = [
+            self.symmetry_weight,
+            self.complexity_weight,
+            self.balance_weight,
+        ];
+        let total: f64 = weights.iter().sum();
+        if !total.is_finite() || total <= 0.0 || weights.iter().any(|w| *w < 0.0) {
+            return Err(MuseError::InvalidNumber);
+        }
+        if pattern.is_empty() {
+            return Err(MuseError::Empty);
         }
         let raw = self.symmetry_weight * pattern.symmetry()
             + self.complexity_weight * pattern.complexity()
             + self.balance_weight * pattern.balance();
-        raw / total_weight
+        Ok(raw / total)
     }
 }
 
@@ -167,10 +228,13 @@ pub struct MutationEngine {
 }
 
 impl MutationEngine {
-    pub fn new(mutation_rate: f64) -> Self {
-        Self {
-            mutation_rate: mutation_rate.clamp(0.0, 1.0),
+    pub fn new(mutation_rate: f64) -> Result<Self, MuseError> {
+        if mutation_rate.is_nan() {
+            return Err(MuseError::InvalidNumber);
         }
+        Ok(Self {
+            mutation_rate: mutation_rate.clamp(0.0, 1.0),
+        })
     }
 
     /// Deterministic flip: negate values at indices determined by seed.
@@ -212,12 +276,7 @@ impl MutationEngine {
     /// Insert a value at a position determined by seed.
     pub fn insert_mutate(&self, pattern: &Pattern, value: Ternary, seed: usize) -> Pattern {
         let mut values = pattern.values.clone();
-        if !values.is_empty() {
-            let pos = seed % values.len();
-            values.insert(pos, value);
-        } else {
-            values.push(value);
-        }
+        values.insert(seed % (values.len() + 1), value);
         Pattern::new(values)
     }
 
@@ -233,13 +292,7 @@ impl MutationEngine {
 
     /// Deterministic mutation decision based on index and seed.
     fn should_mutate(&self, index: usize, seed: usize) -> bool {
-        // Simple hash: use multiplication and xor to spread bits
-        let hash = (index.wrapping_mul(31))
-            .wrapping_add(seed)
-            .wrapping_mul(2654435761);
-        // Map to 0..1000 and compare against rate
-        let normalized = (hash % 1000) as f64 / 1000.0;
-        normalized < self.mutation_rate
+        unit(seed as u64, 1, index) < self.mutation_rate
     }
 }
 
@@ -258,39 +311,21 @@ impl PatternGenerator {
     }
 
     /// Generate a pattern of given length using the seed.
-    pub fn generate(&self, length: usize) -> Pattern {
-        let values: Vec<Ternary> = (0..length)
-            .map(|i| {
-                let hash = (i.wrapping_mul(7919))
-                    .wrapping_add(self.seed)
-                    .wrapping_mul(1103515245);
-                match hash % 3 {
-                    0 => Ternary::Negative,
-                    1 => Ternary::Zero,
-                    _ => Ternary::Positive,
-                }
-            })
-            .collect();
-        Pattern::new(values)
+    pub fn generate(&self, length: usize) -> Result<Pattern, MuseError> {
+        check_len(length)?;
+        let values = (0..length).map(|i| trit(self.seed as u64, 2, i)).collect();
+        Ok(Pattern::new(values))
     }
 
     /// Generate a symmetric pattern.
-    pub fn generate_symmetric(&self, half_length: usize) -> Pattern {
+    pub fn generate_symmetric(&self, half_length: usize) -> Result<Pattern, MuseError> {
+        check_len(half_length.saturating_mul(2))?;
         let half: Vec<Ternary> = (0..half_length)
-            .map(|i| {
-                let hash = (i.wrapping_mul(6271))
-                    .wrapping_add(self.seed)
-                    .wrapping_mul(2147483647);
-                match hash % 3 {
-                    0 => Ternary::Negative,
-                    1 => Ternary::Zero,
-                    _ => Ternary::Positive,
-                }
-            })
+            .map(|i| trit(self.seed as u64, 3, i))
             .collect();
         let mut values = half.clone();
         values.extend(half.iter().rev());
-        Pattern::new(values)
+        Ok(Pattern::new(values))
     }
 
     /// Generate a pattern with a specific ratio of each value type.
@@ -300,29 +335,30 @@ impl PatternGenerator {
         neg_weight: f64,
         zero_weight: f64,
         pos_weight: f64,
-    ) -> Pattern {
+    ) -> Result<Pattern, MuseError> {
+        check_len(length)?;
         let total = neg_weight + zero_weight + pos_weight;
-        if total == 0.0 {
-            return Pattern::new(vec![Ternary::Zero; length]);
+        let weights = [neg_weight, zero_weight, pos_weight];
+        if !total.is_finite() || total <= 0.0 || weights.iter().any(|w| *w < 0.0) {
+            return Err(MuseError::InvalidNumber);
         }
-        let neg_thresh = neg_weight / total;
-        let zero_thresh = neg_thresh + zero_weight / total;
-        let values: Vec<Ternary> = (0..length)
+        let values = (0..length)
             .map(|i| {
-                let hash = (i.wrapping_mul(3571))
-                    .wrapping_add(self.seed)
-                    .wrapping_mul(48271);
-                let normalized = (hash % 1000) as f64 / 1000.0;
-                if normalized < neg_thresh {
+                let draw = unit(self.seed as u64, 4, i) * total;
+                if draw < neg_weight {
                     Ternary::Negative
-                } else if normalized < zero_thresh {
+                } else if draw < neg_weight + zero_weight {
+                    Ternary::Zero
+                } else if pos_weight > 0.0 {
+                    Ternary::Positive
+                } else if zero_weight > 0.0 {
                     Ternary::Zero
                 } else {
-                    Ternary::Positive
+                    Ternary::Negative
                 }
             })
             .collect();
-        Pattern::new(values)
+        Ok(Pattern::new(values))
     }
 }
 
@@ -332,7 +368,13 @@ impl PatternGenerator {
 #[derive(Debug, Clone)]
 pub struct StyleTransfer {
     /// Maps source domain patterns to target domain transformations.
-    rules: HashMap<String, Ternary>,
+    rules: HashMap<Ternary, Ternary>,
+}
+
+impl Default for StyleTransfer {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl StyleTransfer {
@@ -343,22 +385,16 @@ impl StyleTransfer {
     }
 
     /// Add a style rule: source value → target value.
-    pub fn add_rule(&mut self, source: &str, target: Ternary) {
-        self.rules.insert(source.to_string(), target);
+    pub fn add_rule(&mut self, source: Ternary, target: Ternary) {
+        self.rules.insert(source, target);
     }
 
     /// Apply style rules to a pattern, replacing values that match rules.
     pub fn apply(&self, pattern: &Pattern) -> Pattern {
-        let values: Vec<Ternary> = pattern
+        let values = pattern
             .values
             .iter()
-            .map(|&v| {
-                let key = format!("{:?}", v);
-                match self.rules.get(&key) {
-                    Some(&replacement) => replacement,
-                    None => v,
-                }
-            })
+            .map(|v| *self.rules.get(v).unwrap_or(v))
             .collect();
         Pattern::new(values)
     }
@@ -379,7 +415,9 @@ impl StyleTransfer {
     pub fn overlay(a: &Pattern, b: &Pattern, offset: usize) -> Pattern {
         let mut values = a.values.clone();
         for (i, &v) in b.values.iter().enumerate() {
-            let pos = offset + i;
+            let Some(pos) = offset.checked_add(i) else {
+                break;
+            };
             if pos < values.len() {
                 values[pos] = v;
             }
@@ -406,6 +444,12 @@ pub struct DomainMapping {
     pub negative_label: String,
     pub zero_label: String,
     pub positive_label: String,
+}
+
+impl Default for CrossDomainMapper {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl CrossDomainMapper {
@@ -468,7 +512,9 @@ impl CrossDomainMapper {
 
     /// List registered domain names.
     pub fn domain_names(&self) -> Vec<&str> {
-        self.domains.keys().map(|s| s.as_str()).collect()
+        let mut names: Vec<&str> = self.domains.keys().map(|s| s.as_str()).collect();
+        names.sort_unstable();
+        names
     }
 }
 
@@ -487,13 +533,13 @@ pub struct Muse {
 }
 
 impl Muse {
-    pub fn new(seed: usize, mutation_rate: f64) -> Self {
-        Self {
+    pub fn new(seed: usize, mutation_rate: f64) -> Result<Self, MuseError> {
+        Ok(Self {
             generator: PatternGenerator::new(seed),
-            mutator: MutationEngine::new(mutation_rate),
+            mutator: MutationEngine::new(mutation_rate)?,
             scorer: AestheticScorer::default(),
             style: StyleTransfer::new(),
-        }
+        })
     }
 
     /// Create a muse with custom aesthetic weights.
@@ -503,45 +549,50 @@ impl Muse {
         sym_w: f64,
         comp_w: f64,
         bal_w: f64,
-    ) -> Self {
-        Self {
-            generator: PatternGenerator::new(seed),
-            mutator: MutationEngine::new(mutation_rate),
-            scorer: AestheticScorer::new(sym_w, comp_w, bal_w),
-            style: StyleTransfer::new(),
-        }
+    ) -> Result<Self, MuseError> {
+        let mut muse = Self::new(seed, mutation_rate)?;
+        muse.scorer = AestheticScorer::new(sym_w, comp_w, bal_w);
+        Ok(muse)
     }
 
     /// Generate a base pattern and evolve it through mutation cycles.
     /// Returns the best-scoring variant found.
-    pub fn create_and_evolve(&self, length: usize, generations: usize) -> Pattern {
-        let base = self.generator.generate(length);
-        let mut best = base.clone();
-        let mut best_score = self.scorer.score(&best);
-
+    pub fn create_and_evolve(
+        &self,
+        length: usize,
+        generations: usize,
+    ) -> Result<Pattern, MuseError> {
+        if length.max(1).saturating_mul(generations) > MAX_LEN * 16 {
+            return Err(MuseError::TooLarge);
+        }
+        let mut best = self.generator.generate(length)?;
+        let mut best_score = self.scorer.score(&best)?;
         for gen in 0..generations {
             let candidate = self.mutator.flip_mutate(&best, gen);
-            let candidate_score = self.scorer.score(&candidate);
+            let candidate_score = self.scorer.score(&candidate)?;
             if candidate_score > best_score {
                 best = candidate;
                 best_score = candidate_score;
             }
         }
-        best
+        Ok(best)
     }
 
     /// Generate multiple creative variants from a seed pattern.
-    pub fn variants(&self, base: &Pattern, count: usize) -> Vec<Pattern> {
-        (0..count)
+    pub fn variants(&self, base: &Pattern, count: usize) -> Result<Vec<Pattern>, MuseError> {
+        if base.len().max(1).saturating_mul(count) > MAX_LEN {
+            return Err(MuseError::TooLarge);
+        }
+        Ok((0..count)
             .map(|i| {
                 let rotated = self.mutator.rotate(base, i);
                 self.mutator.flip_mutate(&rotated, i)
             })
-            .collect()
+            .collect())
     }
 
     /// Score a pattern using the internal scorer.
-    pub fn score(&self, pattern: &Pattern) -> f64 {
+    pub fn score(&self, pattern: &Pattern) -> Result<f64, MuseError> {
         self.scorer.score(pattern)
     }
 }
@@ -611,7 +662,7 @@ mod tests {
     fn test_aesthetic_scorer() {
         let scorer = AestheticScorer::default();
         let p = Pattern::new(vec![Ternary::Positive, Ternary::Zero, Ternary::Positive]);
-        let score = scorer.score(&p);
+        let score = scorer.score(&p).unwrap();
         assert!(score > 0.0 && score <= 1.0);
     }
 
@@ -619,12 +670,12 @@ mod tests {
     fn test_aesthetic_scorer_custom_weights() {
         let scorer = AestheticScorer::new(1.0, 0.0, 0.0);
         let p = Pattern::new(vec![Ternary::Positive, Ternary::Zero, Ternary::Positive]);
-        assert!((scorer.score(&p) - 1.0).abs() < 1e-9);
+        assert!((scorer.score(&p).unwrap() - 1.0).abs() < 1e-9);
     }
 
     #[test]
     fn test_mutation_flip() {
-        let engine = MutationEngine::new(1.0); // 100% mutation
+        let engine = MutationEngine::new(1.0).unwrap(); // 100% mutation
         let p = Pattern::new(vec![Ternary::Positive, Ternary::Zero]);
         let mutated = engine.flip_mutate(&p, 42);
         assert_eq!(mutated.values[0], Ternary::Negative); // always flipped at 100%
@@ -632,7 +683,7 @@ mod tests {
 
     #[test]
     fn test_mutation_rotate() {
-        let engine = MutationEngine::new(0.5);
+        let engine = MutationEngine::new(0.5).unwrap();
         let p = Pattern::new(vec![Ternary::Positive, Ternary::Zero, Ternary::Negative]);
         let rotated = engine.rotate(&p, 1);
         assert_eq!(rotated.values[0], Ternary::Negative);
@@ -641,7 +692,7 @@ mod tests {
 
     #[test]
     fn test_mutation_reverse() {
-        let engine = MutationEngine::new(0.5);
+        let engine = MutationEngine::new(0.5).unwrap();
         let p = Pattern::new(vec![Ternary::Positive, Ternary::Zero, Ternary::Negative]);
         let reversed = engine.reverse(&p);
         assert_eq!(reversed.values[0], Ternary::Negative);
@@ -650,7 +701,7 @@ mod tests {
 
     #[test]
     fn test_mutation_insert() {
-        let engine = MutationEngine::new(0.5);
+        let engine = MutationEngine::new(0.5).unwrap();
         let p = Pattern::new(vec![Ternary::Positive, Ternary::Negative]);
         let inserted = engine.insert_mutate(&p, Ternary::Zero, 0);
         assert_eq!(inserted.len(), 3);
@@ -658,7 +709,7 @@ mod tests {
 
     #[test]
     fn test_mutation_delete() {
-        let engine = MutationEngine::new(0.5);
+        let engine = MutationEngine::new(0.5).unwrap();
         let p = Pattern::new(vec![Ternary::Positive, Ternary::Negative]);
         let deleted = engine.delete_mutate(&p, 0);
         assert_eq!(deleted.len(), 1);
@@ -667,15 +718,15 @@ mod tests {
     #[test]
     fn test_pattern_generator_deterministic() {
         let gen = PatternGenerator::new(42);
-        let a = gen.generate(10);
-        let b = gen.generate(10);
+        let a = gen.generate(10).unwrap();
+        let b = gen.generate(10).unwrap();
         assert_eq!(a, b);
     }
 
     #[test]
     fn test_pattern_generator_symmetric() {
         let gen = PatternGenerator::new(7);
-        let p = gen.generate_symmetric(3);
+        let p = gen.generate_symmetric(3).unwrap();
         assert_eq!(p.len(), 6);
         assert!((p.symmetry() - 1.0).abs() < 1e-9);
     }
@@ -683,7 +734,7 @@ mod tests {
     #[test]
     fn test_pattern_generator_weighted() {
         let gen = PatternGenerator::new(99);
-        let p = gen.generate_weighted(20, 1.0, 0.0, 0.0);
+        let p = gen.generate_weighted(20, 1.0, 0.0, 0.0).unwrap();
         assert!(p.values.iter().all(|&v| v == Ternary::Negative));
     }
 
@@ -734,16 +785,16 @@ mod tests {
 
     #[test]
     fn test_muse_create_and_evolve() {
-        let muse = Muse::new(42, 0.3);
-        let result = muse.create_and_evolve(8, 10);
+        let muse = Muse::new(42, 0.3).unwrap();
+        let result = muse.create_and_evolve(8, 10).unwrap();
         assert_eq!(result.len(), 8);
     }
 
     #[test]
     fn test_muse_variants() {
-        let muse = Muse::new(42, 0.5);
+        let muse = Muse::new(42, 0.5).unwrap();
         let base = Pattern::new(vec![Ternary::Positive, Ternary::Zero, Ternary::Negative]);
-        let variants = muse.variants(&base, 5);
+        let variants = muse.variants(&base, 5).unwrap();
         assert_eq!(variants.len(), 5);
         for v in &variants {
             assert_eq!(v.len(), 3);
@@ -752,10 +803,10 @@ mod tests {
 
     #[test]
     fn test_muse_scoring_integration() {
-        let muse = Muse::new(1, 0.2);
-        let p = muse.generator.generate(6);
-        let score = muse.score(&p);
-        assert!(score >= 0.0 && score <= 1.0);
+        let muse = Muse::new(1, 0.2).unwrap();
+        let p = muse.generator.generate(6).unwrap();
+        let score = muse.score(&p).unwrap();
+        assert!((0.0..=1.0).contains(&score));
     }
 
     #[test]
@@ -767,3 +818,7 @@ mod tests {
         assert!((p.complexity() - 0.0).abs() < 1e-9);
     }
 }
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

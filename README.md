@@ -21,7 +21,7 @@ This crate is the creative spine of the SuperInstance ternary ecosystem. It's wh
 
 - **`AestheticScorer::default()`** — Default weights: symmetry 0.4, complexity 0.35, balance 0.25.
 - **`AestheticScorer::new(sym_w, comp_w, bal_w)`** — Custom aesthetic priorities.
-- **`score(&Pattern) → f64`** — Rate a pattern 0.0–1.0 based on your weights.
+- **`score(&Pattern) → Result<f64>`** — Rate a pattern 0.0–1.0 based on your weights.
 
 ### MutationEngine
 
@@ -69,20 +69,20 @@ This crate is the creative spine of the SuperInstance ternary ecosystem. It's wh
 use ternary_muse::{Muse, Pattern, Ternary, CrossDomainMapper, AestheticScorer};
 
 // Create a muse that prizes complexity and symmetry
-let muse = Muse::with_scoring(42, 0.3, 0.5, 0.4, 0.1);
+let muse = Muse::with_scoring(42, 0.3, 0.5, 0.4, 0.1).unwrap();
 
 // Evolve an 8-step pattern over 20 generations
-let pattern = muse.create_and_evolve(8, 20);
+let pattern = muse.create_and_evolve(8, 20).unwrap();
 println!("Best pattern: {:?}", pattern.to_i8_vec());
-println!("Aesthetic score: {:.3}", muse.score(&pattern));
+println!("Aesthetic score: {:.3}", muse.score(&pattern).unwrap());
 
 // Generate 5 variants from a hand-crafted seed
 let seed = Pattern::new(vec![
     Ternary::Positive, Ternary::Zero, Ternary::Negative, Ternary::Positive,
 ]);
-let variants = muse.variants(&seed, 5);
+let variants = muse.variants(&seed, 5).unwrap();
 for (i, v) in variants.iter().enumerate() {
-    println!("Variant {}: score={:.3}", i, muse.score(v));
+    println!("Variant {}: score={:.3}", i, muse.score(v).unwrap());
 }
 
 // Translate into another domain
@@ -97,7 +97,7 @@ println!("As dance moves: {:?}", translated);
 
 Here's the thing about creativity in a constrained system: the constraints *are* the creativity. When you only have three values to work with — minus, zero, plus — every placement becomes a meaningful decision. There's no hiding behind velocity curves or microtonal shades. The pattern either *works* or it doesn't, and the `AestheticScorer` is there to help you define what "works" means.
 
-The `Muse` engine's `create_and_evolve` method is doing something deceptively simple: generate a pattern, then flip-mutate it across multiple generations, keeping whichever variant scores highest. But the power is in the composition. You're not just mutating randomly — you're evolving toward an aesthetic ideal you defined. That's not brute force; that's *taste*. Change the weights, and the muse chases a different kind of beauty.
+The `Muse` engine's `create_and_evolve` method is doing something deceptively simple: generate a pattern, then flip-mutate it across multiple generations, keeping whichever variant scores highest. A flip swaps -1 and +1 and leaves 0 alone, so evolution never changes how many zeros there are. But the power is in the composition. You're not just mutating randomly — you're evolving toward an aesthetic ideal you defined. That's not brute force; that's *taste*. Change the weights, and the muse chases a different kind of beauty.
 
 The `CrossDomainMapper` is the sleeper hit of this crate. It's a bridge between worlds. A ternary pattern generated for music (flat/natural/sharp) can be re-interpreted as a dance sequence (left/hold/right), a visual layout (dark/neutral/bright), or anything else you can label. This means the muse's creative output isn't locked to one medium — it's a *structure* that can wear many costumes.
 
@@ -131,7 +131,7 @@ Finally, the `StyleTransfer` tools — blend and overlay — give you a way to c
 
 ```toml
 [dependencies]
-ternary-muse = "0.1"
+ternary-muse = "0.2"
 ```
 
 ## License
