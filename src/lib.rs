@@ -104,11 +104,7 @@ impl Pattern {
         if self.values.len() < 2 {
             return 0.0;
         }
-        let transitions = self
-            .values
-            .windows(2)
-            .filter(|w| w[0] != w[1])
-            .count();
+        let transitions = self.values.windows(2).filter(|w| w[0] != w[1]).count();
         transitions as f64 / (self.values.len() - 1) as f64
     }
 }
@@ -238,7 +234,9 @@ impl MutationEngine {
     /// Deterministic mutation decision based on index and seed.
     fn should_mutate(&self, index: usize, seed: usize) -> bool {
         // Simple hash: use multiplication and xor to spread bits
-        let hash = (index.wrapping_mul(31)).wrapping_add(seed).wrapping_mul(2654435761);
+        let hash = (index.wrapping_mul(31))
+            .wrapping_add(seed)
+            .wrapping_mul(2654435761);
         // Map to 0..1000 and compare against rate
         let normalized = (hash % 1000) as f64 / 1000.0;
         normalized < self.mutation_rate
@@ -263,7 +261,9 @@ impl PatternGenerator {
     pub fn generate(&self, length: usize) -> Pattern {
         let values: Vec<Ternary> = (0..length)
             .map(|i| {
-                let hash = (i.wrapping_mul(7919)).wrapping_add(self.seed).wrapping_mul(1103515245);
+                let hash = (i.wrapping_mul(7919))
+                    .wrapping_add(self.seed)
+                    .wrapping_mul(1103515245);
                 match hash % 3 {
                     0 => Ternary::Negative,
                     1 => Ternary::Zero,
@@ -278,7 +278,9 @@ impl PatternGenerator {
     pub fn generate_symmetric(&self, half_length: usize) -> Pattern {
         let half: Vec<Ternary> = (0..half_length)
             .map(|i| {
-                let hash = (i.wrapping_mul(6271)).wrapping_add(self.seed).wrapping_mul(2147483647);
+                let hash = (i.wrapping_mul(6271))
+                    .wrapping_add(self.seed)
+                    .wrapping_mul(2147483647);
                 match hash % 3 {
                     0 => Ternary::Negative,
                     1 => Ternary::Zero,
@@ -292,7 +294,13 @@ impl PatternGenerator {
     }
 
     /// Generate a pattern with a specific ratio of each value type.
-    pub fn generate_weighted(&self, length: usize, neg_weight: f64, zero_weight: f64, pos_weight: f64) -> Pattern {
+    pub fn generate_weighted(
+        &self,
+        length: usize,
+        neg_weight: f64,
+        zero_weight: f64,
+        pos_weight: f64,
+    ) -> Pattern {
         let total = neg_weight + zero_weight + pos_weight;
         if total == 0.0 {
             return Pattern::new(vec![Ternary::Zero; length]);
@@ -301,7 +309,9 @@ impl PatternGenerator {
         let zero_thresh = neg_thresh + zero_weight / total;
         let values: Vec<Ternary> = (0..length)
             .map(|i| {
-                let hash = (i.wrapping_mul(3571)).wrapping_add(self.seed).wrapping_mul(48271);
+                let hash = (i.wrapping_mul(3571))
+                    .wrapping_add(self.seed)
+                    .wrapping_mul(48271);
                 let normalized = (hash % 1000) as f64 / 1000.0;
                 if normalized < neg_thresh {
                     Ternary::Negative
@@ -425,7 +435,12 @@ impl CrossDomainMapper {
 
     /// Translate a pattern from one domain's interpretation to another's.
     /// The ternary values stay the same; only the labels change.
-    pub fn translate(&self, pattern: &Pattern, from_domain: &str, to_domain: &str) -> Option<Vec<String>> {
+    pub fn translate(
+        &self,
+        pattern: &Pattern,
+        from_domain: &str,
+        to_domain: &str,
+    ) -> Option<Vec<String>> {
         let _from = self.domains.get(from_domain)?;
         let to = self.domains.get(to_domain)?;
         Some(
@@ -482,7 +497,13 @@ impl Muse {
     }
 
     /// Create a muse with custom aesthetic weights.
-    pub fn with_scoring(seed: usize, mutation_rate: f64, sym_w: f64, comp_w: f64, bal_w: f64) -> Self {
+    pub fn with_scoring(
+        seed: usize,
+        mutation_rate: f64,
+        sym_w: f64,
+        comp_w: f64,
+        bal_w: f64,
+    ) -> Self {
         Self {
             generator: PatternGenerator::new(seed),
             mutator: MutationEngine::new(mutation_rate),
@@ -566,13 +587,23 @@ mod tests {
 
     #[test]
     fn test_pattern_balance() {
-        let p = Pattern::new(vec![Ternary::Zero, Ternary::Positive, Ternary::Zero, Ternary::Negative]);
+        let p = Pattern::new(vec![
+            Ternary::Zero,
+            Ternary::Positive,
+            Ternary::Zero,
+            Ternary::Negative,
+        ]);
         assert!((p.balance() - 0.5).abs() < 1e-9);
     }
 
     #[test]
     fn test_pattern_complexity_max() {
-        let p = Pattern::new(vec![Ternary::Positive, Ternary::Negative, Ternary::Positive, Ternary::Negative]);
+        let p = Pattern::new(vec![
+            Ternary::Positive,
+            Ternary::Negative,
+            Ternary::Positive,
+            Ternary::Negative,
+        ]);
         assert!((p.complexity() - 1.0).abs() < 1e-9);
     }
 
@@ -667,7 +698,12 @@ mod tests {
 
     #[test]
     fn test_style_transfer_overlay() {
-        let a = Pattern::new(vec![Ternary::Zero, Ternary::Zero, Ternary::Zero, Ternary::Zero]);
+        let a = Pattern::new(vec![
+            Ternary::Zero,
+            Ternary::Zero,
+            Ternary::Zero,
+            Ternary::Zero,
+        ]);
         let b = Pattern::new(vec![Ternary::Positive, Ternary::Negative]);
         let overlaid = StyleTransfer::overlay(&a, &b, 1);
         assert_eq!(overlaid.values[0], Ternary::Zero);
@@ -689,7 +725,10 @@ mod tests {
     fn test_cross_domain_mapper_label_for() {
         let mut mapper = CrossDomainMapper::new();
         mapper.register_domain("spatial", "left", "center", "right");
-        assert_eq!(mapper.label_for("spatial", Ternary::Positive), Some("right"));
+        assert_eq!(
+            mapper.label_for("spatial", Ternary::Positive),
+            Some("right")
+        );
         assert_eq!(mapper.label_for("nonexistent", Ternary::Positive), None);
     }
 
